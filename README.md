@@ -12,7 +12,7 @@ F12打开开发者模式，点击网络，在最上面的www.pixiv.net往下滑�
 ![](src/img_5.png)
 
 ![](src/img_4.png)
-把cookie复制到download.py里的第8行的headers里面。
+把cookie复制到download.py里第11行 headers 的 'Cookie' 后面的引号里。
 ---
 
 ### 运行pixiv_Crawler，会出现提示让你输入三种下载模式。
@@ -46,6 +46,8 @@ F12打开开发者模式，点击网络，在最上面的www.pixiv.net往下滑�
 3. 多线程报错问题(比如下面这样的)，由于在学校的时候网速很快没有出现这种错误。但是回家后网速跟不上下载速度导致报错。
 > Max retries exceeded with url: /ajax/illust/115963059/pages?lang=zh (Caused by SSLError(SSLEOFError(8, 'EOF occurred in violation of protocol (_ssl.c:992)')))
 >
-> 可以动态调整下面的time.sleep中的时间，如果网速快可以注释，如果网速慢，建议停得久点。
+> 程序遇到网络错误会自动重试。如果仍然频繁报错，可以在 download.py 里调小 DEFAULT_MAX_WORKERS（同时下载的图片数，默认5），或调大各 crawler_ 函数的 request_interval 默认值（每个作品之间的间隔秒数，默认0.5）。
 >>![](src/img_6.png)
-4.download_1.py是多线程修改测试版，由于加速器最近不佳，没有测试出来效果。建议还是使用download.py进行下载。
+
+4. 运行结束后会显示成功、跳过和失败的数量。已经下载过的图片会自动跳过，失败的图片重新运行一次就会补下。
+5. download_1.py和download.py使用同一套下载逻辑，只是默认同时下载10张。建议还是使用download.py进行下载。
