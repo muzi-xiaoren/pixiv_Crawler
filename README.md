@@ -1,4 +1,4 @@
-![:name](https://moe-counter.glitch.me/get/@muzi-pixiv_Crawler?theme=rule34)
+![:name](https://count.getloli.com/@muzi-pixiv_Crawler?theme=rule34)
 
 # pixiv_Crawler
 
