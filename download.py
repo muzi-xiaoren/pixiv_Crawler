@@ -104,6 +104,13 @@ def _fetch_json(session, url, *, req_headers=None, timeout=DEFAULT_TIMEOUT,
     return data
 
 
+def _remove_if_exists(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
 def _download_image(url, referer, save_path, *, session=None, req_headers=None,
                     timeout=DEFAULT_TIMEOUT, max_retries=DEFAULT_MAX_RETRIES,
                     backoff=DEFAULT_RETRY_BACKOFF):
@@ -121,45 +128,50 @@ def _download_image(url, referer, save_path, *, session=None, req_headers=None,
         os.makedirs(parent, exist_ok=True)
 
     base_headers = headers if req_headers is None else req_headers
+    # 下载图片不附带 Cookie，避免把登录凭证发给图片服务器
     headers_download = {
         'User-Agent': base_headers.get('User-Agent') or headers['User-Agent'],
         'Referer': str(referer),
     }
-    cookie = (base_headers.get('Cookie') or '').strip()
-    if cookie:
-        headers_download['Cookie'] = cookie
 
     own_session = session is None
     active_session = _create_session(1) if own_session else session
     tmp_path = save_path + '.part'
+    attempts = max(1, int(max_retries))
     try:
-        response = _request_with_retry(
-            active_session, url, req_headers=headers_download, timeout=timeout,
-            max_retries=max_retries, backoff=backoff, stream=True,
-        )
-        if response is None:
-            return 'failed'
-        total_bytes = 0
-        try:
-            with open(tmp_path, 'wb') as file:
-                for chunk in response.iter_content(chunk_size=65536):
-                    if chunk:
-                        file.write(chunk)
-                        total_bytes += len(chunk)
-            if total_bytes == 0:
-                raise ValueError('下载响应为空')
-            os.replace(tmp_path, save_path)
-            return 'downloaded'
-        except (requests.exceptions.RequestException, OSError, ValueError) as exc:
-            print(f'写入图片失败 {filename}: {exc}')
-            if os.path.exists(tmp_path):
-                try:
-                    os.remove(tmp_path)
-                except OSError:
-                    pass
-            return 'failed'
-        finally:
-            response.close()
+        for attempt in range(1, attempts + 1):
+            response = _request_with_retry(
+                active_session, url, req_headers=headers_download, timeout=timeout,
+                max_retries=max_retries, backoff=backoff, stream=True,
+            )
+            if response is None:
+                return 'failed'
+            try:
+                total_bytes = 0
+                with open(tmp_path, 'wb') as file:
+                    for chunk in response.iter_content(chunk_size=65536):
+                        if chunk:
+                            file.write(chunk)
+                            total_bytes += len(chunk)
+                if total_bytes == 0:
+                    raise ValueError('下载响应为空')
+                os.replace(tmp_path, save_path)
+                return 'downloaded'
+            except (requests.exceptions.RequestException, ValueError) as exc:
+                # 传输中断或内容为空时重新下载整张图片
+                _remove_if_exists(tmp_path)
+                if attempt == attempts:
+                    print(f'下载图片失败（已尝试 {attempts} 次）{filename}: {exc}')
+                    return 'failed'
+                print(f'下载中断，准备第 {attempt + 1} 次尝试 {filename}: {exc}')
+            except OSError as exc:
+                _remove_if_exists(tmp_path)
+                print(f'写入图片失败 {filename}: {exc}')
+                return 'failed'
+            finally:
+                response.close()
+            time.sleep(backoff * (2 ** (attempt - 1)))
+        return 'failed'
     finally:
         if own_session:
             active_session.close()
@@ -220,11 +232,11 @@ def crawler_ranking(url, page, mode, *, max_workers=DEFAULT_MAX_WORKERS,
         payload = _fetch_json(session, url, req_headers=active_headers,
                               timeout=timeout, max_retries=max_retries, backoff=backoff)
         if not payload:
-            return {'downloaded': 0, 'skipped': 0, 'failed': 0}
+            return {'downloaded': 0, 'skipped': 0, 'failed': 1}
         datas = payload.get('contents')
         if not isinstance(datas, list):
             print('排行榜返回数据缺少 contents 列表。')
-            return {'downloaded': 0, 'skipped': 0, 'failed': 0}
+            return {'downloaded': 0, 'skipped': 0, 'failed': 1}
 
         futures = []
         pre_failed = 0
@@ -268,11 +280,11 @@ def crawler_users(url, mode, *, max_workers=DEFAULT_MAX_WORKERS,
         payload = _fetch_json(session, url, req_headers=active_headers,
                               timeout=timeout, max_retries=max_retries, backoff=backoff)
         if not payload:
-            return {'downloaded': 0, 'skipped': 0, 'failed': 0}
+            return {'downloaded': 0, 'skipped': 0, 'failed': 1}
         body = payload.get('body')
         if not isinstance(body, dict):
             print('画师作品列表返回数据异常。')
-            return {'downloaded': 0, 'skipped': 0, 'failed': 0}
+            return {'downloaded': 0, 'skipped': 0, 'failed': 1}
         illusts = body.get('illusts')
         if isinstance(illusts, dict):
             images_list = list(illusts.keys())
@@ -281,7 +293,7 @@ def crawler_users(url, mode, *, max_workers=DEFAULT_MAX_WORKERS,
             return {'downloaded': 0, 'skipped': 0, 'failed': 0}
         else:
             print('画师作品列表格式异常。')
-            return {'downloaded': 0, 'skipped': 0, 'failed': 0}
+            return {'downloaded': 0, 'skipped': 0, 'failed': 1}
 
         futures = []
         pre_failed = 0
@@ -320,13 +332,13 @@ def crawler_latest(url, page, mode, *, max_workers=DEFAULT_MAX_WORKERS,
         payload = _fetch_json(session, url, req_headers=active_headers,
                               timeout=timeout, max_retries=max_retries, backoff=backoff)
         if not payload:
-            return {'downloaded': 0, 'skipped': 0, 'failed': 0}
+            return {'downloaded': 0, 'skipped': 0, 'failed': 1}
         body = payload.get('body')
         page_info = body.get('page') if isinstance(body, dict) else None
         images_list = page_info.get('ids') if isinstance(page_info, dict) else None
         if not isinstance(images_list, list):
             print('关注动态返回数据缺少作品列表。')
-            return {'downloaded': 0, 'skipped': 0, 'failed': 0}
+            return {'downloaded': 0, 'skipped': 0, 'failed': 1}
 
         futures = []
         pre_failed = 0

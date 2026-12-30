@@ -6,6 +6,8 @@ from threading import Lock, Thread
 import time
 import unittest
 
+import requests
+
 import download
 import download_1
 import pixiv_Crawler
@@ -130,7 +132,9 @@ class PixivCrawlerTests(unittest.TestCase):
                 path: hdrs for path, hdrs in mock.requests if path.startswith('/img/')
             }
             self.assertEqual(img_headers['/img/101_p0.png'].get('Referer'), f'{base}/artworks/101')
-            self.assertEqual(img_headers['/img/101_p0.png'].get('Cookie'), 'PHPSESSID=test-session')
+            self.assertNotIn('Cookie', img_headers['/img/101_p0.png'])
+            api_headers = dict(mock.requests)['/ajax/illust/101/pages?lang=zh']
+            self.assertEqual(api_headers.get('Cookie'), 'PHPSESSID=test-session')
 
     def test_missing_original_url_does_not_crash_and_remaining_images_succeed(self):
         img_ok = b'VALID_IMAGE_BYTES'
@@ -216,6 +220,46 @@ class PixivCrawlerTests(unittest.TestCase):
                 with open(os.path.join(out_dir, 'flaky.png'), 'rb') as f:
                     self.assertEqual(f.read(), payload)
 
+    def test_empty_body_is_retried_and_succeeds(self):
+        payload = b'COMPLETE_IMAGE'
+        bodies = [b'', payload]
+        with _MockPixivServer({'/cut.png': lambda _r: (200, 'image/png', bodies.pop(0))}) as mock:
+            with TemporaryDirectory() as tmp:
+                status = download.download_img_1(
+                    f'{mock.base_url}/cut.png', 'https://www.pixiv.net/artworks/4', tmp, backoff=0.01)
+                self.assertEqual(status, 'downloaded')
+                self.assertEqual(len(mock.requests), 2)
+                self.assertEqual(os.listdir(tmp), ['cut.png'])
+                with open(os.path.join(tmp, 'cut.png'), 'rb') as f:
+                    self.assertEqual(f.read(), payload)
+
+    def test_interrupted_transfer_retries_then_gives_up(self):
+        class BrokenResponse:
+            status_code = 200
+
+            def iter_content(self, chunk_size):
+                yield b'PARTIAL'
+                raise requests.exceptions.ChunkedEncodingError('connection broken')
+
+            def close(self):
+                pass
+
+        class BrokenSession:
+            calls = 0
+
+            def get(self, *args, **kwargs):
+                self.calls += 1
+                return BrokenResponse()
+
+        session = BrokenSession()
+        with TemporaryDirectory() as tmp:
+            status = download.download_img_1(
+                'https://example.test/cut.png', 'https://www.pixiv.net/artworks/5', tmp,
+                session=session, max_retries=3, backoff=0)
+            self.assertEqual(status, 'failed')
+            self.assertEqual(session.calls, 3)
+            self.assertEqual(os.listdir(tmp), [])
+
     def test_existing_nonempty_skipped_and_zero_byte_redownloaded(self):
         good_bytes = b'ALREADY_VALID'
         fresh_bytes = b'FRESHLY_RECOVERED'
@@ -254,7 +298,7 @@ class PixivCrawlerTests(unittest.TestCase):
                 s_empty = download.crawler_users(f'{mock.base_url}/empty', os.path.join(tmp, 'empty'))
                 s_err = download.crawler_users(f'{mock.base_url}/err', os.path.join(tmp, 'err'))
                 self.assertEqual(s_empty, {'downloaded': 0, 'skipped': 0, 'failed': 0})
-                self.assertEqual(s_err, {'downloaded': 0, 'skipped': 0, 'failed': 0})
+                self.assertEqual(s_err, {'downloaded': 0, 'skipped': 0, 'failed': 1})
 
     def test_multipage_url_builders_do_not_corrupt_url(self):
         base = 'https://www.pixiv.net/'

@@ -99,7 +99,7 @@ if __name__ == '__main__':
     print(
         f"下载完成：成功 {totals['downloaded']} 张，"
         f"跳过 {totals['skipped']} 张，"
-        f"失败 {totals['failed']} 张"
+        f"失败 {totals['failed']} 项"
     )
     if totals['downloaded'] == 0 and totals['skipped'] == 0:
         print('提示：未保存任何新图片，请检查上方报错、download.py 中的 Cookie 是否有效或网络连接是否正常。')
